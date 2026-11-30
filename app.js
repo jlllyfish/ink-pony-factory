@@ -45,6 +45,8 @@ const TYPES_DOC = {
 const DECLENCHEES_DOC = { Genere_le: "NOW()", Genere_par: "user.Name" };
 const CLE_RAPPORT = "(rapport)";
 const TYPES_CLE = ["Text", "Int", "Choice"];
+const TYPES_GROUPE = ["Text", "Int", "Choice", "Ref"];
+const SANS_VALEUR = "(sans valeur)";
 const DELAI_SAUVEGARDE = 1500;
 const ICONES_TYPE = { Text: "ri-text", Numeric: "ri-hashtag", Int: "ri-hashtag", Date: "ri-calendar-line", DateTime: "ri-time-line",
   Bool: "ri-checkbox-line", Choice: "ri-list-check", ChoiceList: "ri-list-check-2", Ref: "ri-links-line", RefList: "ri-links-line" };
@@ -56,7 +58,7 @@ const MEP_DEFAUT = {
   enTete: { g: "", c: "", d: "" },
   pied: { g: "", c: "", d: "" },
   sansPremiere: false, colLibelle: null,
-  archive: false, colCle: null,
+  archive: false, colCle: null, colGroupe: null,
 };
 // Interlignage, comme dans Word : 1 = simple (hauteur naturelle de la police), 2 = double.
 // pdfmake multiplie la hauteur naturelle de Marianne (ascendante + descendante = 1,387 em) ;
@@ -367,7 +369,7 @@ async function chargerMeta() {
     .filter((x) => !x.resume && !x.tableId.startsWith("GristHidden_") && x.tableId !== TABLE_MODELES && x.tableId !== TABLE_DOCS)
     .sort((a, b) => a.tableId.localeCompare(b.tableId));
   META_COLS = c.id.map((ref, i) => ({ ref, parent: c.parentId[i], pos: c.parentPos[i], colId: c.colId[i],
-    label: c.label[i] || c.colId[i], type: c.type[i], displayCol: c.displayCol[i] }));
+    label: c.label[i] || c.colId[i], type: c.type[i], displayCol: c.displayCol[i], formula: c.formula?.[i] || "" }));
 
   const refModeles = t.id.find((_, i) => t.tableId[i] === TABLE_MODELES);
   if (!refModeles) return { table: false, manquantes: Object.keys(TYPES_MODELE), mauvais: [] };
@@ -582,6 +584,7 @@ function normaliserMep(brut) {
   m.colLibelle = Number.isInteger(brut.colLibelle) ? brut.colLibelle : null;
   m.archive = !!brut.archive;
   m.colCle = Number.isInteger(brut.colCle) ? brut.colCle : null;
+  m.colGroupe = Number.isInteger(brut.colGroupe) ? brut.colGroupe : null;
   return m;
 }
 function remplirColLibelle() {
@@ -622,7 +625,7 @@ function majBlocsMep() {
   majBlocArchive();
 }
 function lireFormulaireMep() {
-  const modeAvant = modeDoc;
+  const modeAvant = modeDoc, groupeAvant = mep.colGroupe;
   modeDoc = $("mep-mode").value === "Rapport" ? "Rapport" : "Fiche";
   mep = normaliserMep({
     format: $("mep-format").value, orientation: $("mep-orientation").value, police: $("mep-police").value,
@@ -634,8 +637,11 @@ function lireFormulaireMep() {
     colLibelle: Number($("mep-col-libelle").value) || null,
     archive: $("mep-archive").checked,
     colCle: Number($("mep-col-cle").value) || null,
+    colGroupe: Number($("mep-col-groupe").value) || null,
   });
   colLibelle = mep.colLibelle;
+  // L'index change de sens (fiche ↔ groupe) : on repart du début
+  if (modeAvant !== modeDoc || groupeAvant !== mep.colGroupe) index = 0;
   majBlocsMep();
   majNav();
   modeleNomFichier = $("mep-nom-fichier").value.slice(0, 200);
@@ -669,12 +675,12 @@ function nomFichierCalcule(rec) {
   return `${nom || "document"}.pdf`;
 }
 function majApercuNom() {
-  const rec = estRapport() ? enregistrements[0] : enregistrements[index];
+  const rec = recsCourants()[0];
   $("apercu-nom").textContent = rec ? nomFichierCalcule(rec) : "—";
 }
 ["mep-mode", "mep-format", "mep-orientation", "mep-police", "mep-interligne", "mep-haut", "mep-bas", "mep-gauche", "mep-droite",
  "mep-eg", "mep-ec", "mep-ed", "mep-pg", "mep-pc", "mep-pd", "mep-sans-premiere", "mep-nom-fichier",
- "mep-sans-entete", "mep-sans-pied", "mep-col-libelle", "mep-archive", "mep-col-cle"]
+ "mep-sans-entete", "mep-sans-pied", "mep-col-libelle", "mep-archive", "mep-col-cle", "mep-col-groupe"]
   .forEach((id) => $(id).addEventListener("change", lireFormulaireMep));
 $("mep-nom-fichier").addEventListener("input", () => { modeleNomFichier = $("mep-nom-fichier").value; majApercuNom(); });
 function afficherMep(visible) {
@@ -684,7 +690,7 @@ function afficherMep(visible) {
 $("btn-mise-en-page").addEventListener("click", () => afficherMep($("panneau-mep").hidden));
 $("mep-defaut").addEventListener("click", () => {
   // L'archivage n'est pas de la mise en page : on le conserve
-  mep = { ...structuredClone(MEP_DEFAUT), archive: mep.archive, colCle: mep.colCle };
+  mep = { ...structuredClone(MEP_DEFAUT), archive: mep.archive, colCle: mep.colCle, colGroupe: mep.colGroupe };
   remplirFormulaireMep();
   lireFormulaireMep();
 });
@@ -695,11 +701,7 @@ function appliquerMode() {
   $("badge-mode-doc").textContent = r ? "Rapport" : "Fiche";
   $("bloc-rapport").hidden = !r;
   $("btn-repetee").hidden = !r;
-  $("btn-lot-un").hidden = r;
-  $("btn-lot-zip").hidden = r;
-  ["btn-prec", "btn-suiv", "sel-rec"].forEach((i) => ($(i).disabled = r));
-  $("bloc-nav").style.opacity = r ? ".5" : "1";
-  $("bloc-nav").title = r ? "En mode Rapport, toutes les lignes affichées sont utilisées." : "";
+  $("bloc-groupe").hidden = !r;
   afficherCalculs();
   majBlocArchive();
   majNav();
@@ -1508,6 +1510,7 @@ async function choisirTable(ref) {
 }
 async function chargerEnregistrements() {
   const idCourant = enregistrements[index]?.id;
+  const groupeCourant = parGroupe() ? groupes[index]?.cle : null;
   modeLie = !!tableCourante && tableLiee === tableCourante.tableId;
   if (!tableCourante) enregistrements = [];
   else if (modeLie) enregistrements = recsLies;
@@ -1518,6 +1521,11 @@ async function chargerEnregistrements() {
   }
   const i = enregistrements.findIndex((r) => r.id === idCourant);
   index = i >= 0 ? i : 0;
+  if (groupeCourant !== null) {
+    calculerGroupes();
+    const g = groupes.findIndex((x) => x.cle === groupeCourant);
+    index = g >= 0 ? g : 0;
+  }
   majMode();
   majNav();
 }
@@ -1531,13 +1539,27 @@ function majMode() {
     : "Le widget n'est pas lié à cette table : choisissez l'enregistrement dans la liste.";
 }
 function majNav() {
-  const n = enregistrements.length;
-  libellesRec = enregistrements.map((r, i) => libelleEnregistrement(r, i));
+  calculerGroupes();
+  const r = estRapport(), g = parGroupe();
+  const n = g ? groupes.length : enregistrements.length;
+  if (index >= n) index = Math.max(0, n - 1);
+  // Rapport sans regroupement : toutes les lignes, pas de navigation
+  const fige = r && !g;
+  ["btn-prec", "btn-suiv", "sel-rec"].forEach((i) => ($(i).disabled = fige));
+  $("bloc-nav").style.opacity = fige ? ".5" : "1";
+  $("bloc-nav").title = fige ? "En mode Rapport, toutes les lignes affichées sont utilisées. Pour un rapport par groupe, voir Mise en page." : "";
+  $("btn-lot-un").hidden = fige;
+  $("btn-lot-zip").hidden = fige;
+  libellesRec = g
+    ? groupes.map((x, i) => `${i + 1}. ${x.libelle} (${x.recs.length} ligne${x.recs.length > 1 ? "s" : ""})`.slice(0, 80))
+    : enregistrements.map((rec, i) => libelleEnregistrement(rec, i));
   libellesNorm = libellesRec.map(normaliserRecherche);
   if (document.activeElement === $("sel-rec") && !$("liste-rec").hidden) comboAfficher();
   else if (document.activeElement !== $("sel-rec")) $("sel-rec").value = libelleCourant();
-  $("compteur").textContent = !n ? "" : estRapport() ? `${n} ligne${n > 1 ? "s" : ""}` : `${index + 1} / ${n}`;
-  if (!estRapport()) {
+  const nl = enregistrements.length;
+  $("compteur").textContent = !n ? "" : fige ? `${nl} ligne${nl > 1 ? "s" : ""}`
+    : g ? `${index + 1} / ${n} · ${nl} ligne${nl > 1 ? "s" : ""}` : `${index + 1} / ${n}`;
+  if (!fige) {
     $("btn-prec").disabled = index <= 0;
     $("btn-suiv").disabled = index >= n - 1;
   }
@@ -1548,18 +1570,22 @@ function majNav() {
   const bulle = arch ? `Le PDF est aussi enregistré dans ${TABLE_DOCS}` : "";
   $("btn-pdf").innerHTML = `<i class="ri-file-download-line"></i>&nbsp;Télécharger${estRapport() ? " le rapport" : ""}${tag}`;
   $("btn-pdf").title = bulle;
-  $("btn-lot-zip").innerHTML = `<i class="ri-folder-zip-line"></i>&nbsp;${n} PDF séparés${tag}`;
+  $("btn-lot-zip").innerHTML = `<i class="ri-folder-zip-line"></i>&nbsp;${n} ${g ? "rapports" : "PDF"} séparés${tag}`;
   $("btn-lot-zip").title = arch ? `Chaque PDF est aussi enregistré dans ${TABLE_DOCS}` : "";
-  $("btn-lot-un").innerHTML = `<i class="ri-file-copy-2-line"></i>&nbsp;1 PDF de ${n} page${n > 1 ? "s" : ""}`;
+  $("btn-lot-un").innerHTML = g
+    ? `<i class="ri-file-copy-2-line"></i>&nbsp;1 PDF de ${n} rapport${n > 1 ? "s" : ""}`
+    : `<i class="ri-file-copy-2-line"></i>&nbsp;1 PDF de ${n} page${n > 1 ? "s" : ""}`;
   $("btn-lot-un").title = arch ? `Ce PDF n'est pas archivé dans ${TABLE_DOCS}` : "";
   majApercuNom();
   if (enApercu) rafraichirApercu();
 }
 function allerA(i) {
-  if (estRapport() || i < 0 || i >= enregistrements.length) return;
+  const g = parGroupe();
+  if ((estRapport() && !g) || i < 0 || i >= (g ? groupes.length : enregistrements.length)) return;
   index = i;
   majNav();
-  if (modeLie) grist.setCursorPos({ rowId: enregistrements[i].id }).catch(() => {});
+  const rec = g ? groupes[i].recs[0] : enregistrements[i];
+  if (modeLie) grist.setCursorPos({ rowId: rec.id }).catch(() => {});
 }
 $("btn-prec").addEventListener("click", () => allerA(index - 1));
 $("btn-suiv").addEventListener("click", () => allerA(index + 1));
@@ -1761,15 +1787,23 @@ async function corpsDocument(recs) {
   const base = await htmlModele();
   await prechargerImagesLignes(base, recs);
   if (!estRapport()) return recs.map((r) => `<section class="fiche">${fusionner(base, r)}</section>`).join("");
-  const { html, lignesRepetees } = fusionnerRapport(base, recs);
+  // Un rapport par groupe (chaque groupe commence sur une nouvelle page), ou un seul rapport
+  const col = colGroupe();
+  const lots = col ? grouper(recs, col).map((x) => x.recs) : [recs];
+  const ambigus = new Set();
+  let lignesRepetees = 0;
+  const sections = lots.map((lot) => {
+    const r = fusionnerRapport(base, lot);
+    lignesRepetees = r.lignesRepetees;
+    if (r.lignesRepetees) verifierCoherence(base, lot).forEach((l) => ambigus.add(l));
+    return `<section class="fiche">${r.html}</section>`;
+  });
   if (!lignesRepetees) alerte("Aucune ligne répétée : marquez une ligne de tableau avec le bouton Répéter pour lister les enregistrements.", "warning");
-  else {
-    const ambigus = verifierCoherence(base, recs);
-    alerte(ambigus.length
-      ? `Hors de la ligne répétée, ces champs varient d'une ligne à l'autre et n'affichent que la première valeur : ${ambigus.join(", ")}.`
-      : "", "warning");
-  }
-  return `<section class="fiche">${html}</section>`;
+  else alerte(ambigus.size
+    ? `Hors de la ligne répétée, ces champs varient d'une ligne à l'autre et n'affichent que la première valeur : ${[...ambigus].join(", ")}.`
+      + (col ? "" : " Pour un rapport par valeur (par exemple par établissement), choisissez « Un rapport par » dans Mise en page.")
+    : "", "warning");
+  return sections.join("");
 }
 
 // ════════════════════════════════════════════════════════════════
@@ -2007,7 +2041,7 @@ async function rafraichirApercu() {
   if (!enregistrements.length || !modele) return;
   statut("Aperçu en cours…");
   try {
-    const pdf = await genererPdf(estRapport() ? enregistrements : [enregistrements[index]]);
+    const pdf = await genererPdf(recsCourants());
     const blob = await new Promise((r) => pdf.getBlob(r));
     if (urlApercu) URL.revokeObjectURL(urlApercu);
     urlApercu = URL.createObjectURL(blob);
@@ -2036,8 +2070,45 @@ $("btn-apercu").addEventListener("click", basculerApercu);
 // Archivage dans Grist (table Documents_PDF)
 // ════════════════════════════════════════════════════════════════
 const colCle = () => COLS.get(mep.colCle) || null;
+
+// ── Rapport par groupe ──
+const colGroupe = () => (estRapport() && COLS.get(mep.colGroupe)) || null;
+let groupes = [];   // [{ cle, libelle, recs }] dans l'ordre d'apparition
+function grouper(recs, col) {
+  const m = new Map();
+  for (const r of recs) {
+    const k = cleDe(r, col) || SANS_VALEUR;
+    if (!m.has(k)) m.set(k, { cle: k, libelle: formater(brute(r, col), col) || SANS_VALEUR, recs: [] });
+    m.get(k).recs.push(r);
+  }
+  return [...m.values()];
+}
+function calculerGroupes() {
+  const col = colGroupe();
+  groupes = col ? grouper(enregistrements, col) : [];
+}
+const parGroupe = () => groupes.length > 0 && !!colGroupe();
+// Les lignes du document courant : la fiche, le groupe, ou toutes les lignes du rapport
+function recsCourants() {
+  if (!estRapport()) return enregistrements[index] ? [enregistrements[index]] : [];
+  return parGroupe() ? groupes[index]?.recs ?? [] : enregistrements;
+}
+function remplirColGroupe() {
+  const choix = COLONNES.filter((c) => TYPES_GROUPE.includes(typeBase(c.type)));
+  $("mep-col-groupe").innerHTML = `<option value="">— Un seul rapport —</option>` +
+    choix.map((c) => `<option value="${c.ref}">${esc(c.label)}</option>`).join("");
+  $("mep-col-groupe").value = choix.some((c) => c.ref === mep.colGroupe) ? String(mep.colGroupe) : "";
+}
+// Expression Grist qui redonne la clé d'archive d'une ligne source
+function exprGroupe(col) {
+  if (typeBase(col.type) !== "Ref") return exprCle(col);
+  const disp = META_COLS.find((m) => m.ref === col.displayCol);
+  const visible = disp?.formula.match(/\.\s*(\w+)\s*$/)?.[1];
+  return `str($${col.colId}.${visible || "id"})`;
+}
 function exprCle(col) { return typeBase(col.type) === "Int" ? `str($${col.colId})` : `$${col.colId}`; }
 function remplirColCle() {
+  remplirColGroupe();
   const choix = COLONNES.filter((c) => TYPES_CLE.includes(typeBase(c.type)));
   $("mep-col-cle").innerHTML = `<option value="">— Choisir une colonne —</option>` +
     choix.map((c) => `<option value="${c.ref}">${esc(c.label)}</option>`).join("");
@@ -2049,13 +2120,16 @@ function majBlocArchive() {
   const r = estRapport();
   $("bloc-archive").hidden = !actif;
   $("champ-cle").hidden = r;
+  const grp = colGroupe();
   $("aide-archive").textContent = r
-    ? "Un seul rapport archivé par modèle : chaque génération remplace le précédent."
+    ? grp ? `Un rapport archivé par valeur de « ${grp.label} » : chaque génération remplace le précédent.`
+      : "Un seul rapport archivé par modèle : chaque génération remplace le précédent."
     : "Une ligne d'archive par valeur de la clé : régénérer un document remplace l'ancien PDF. "
       + "Choisissez une colonne sans doublon ni valeur vide (numéro, identifiant…). Le bouton « 1 PDF » n'est pas archivé.";
   const col = colCle();
   const formule = !modele ? "" : r
-    ? `${TABLE_DOCS}.lookupOne(Modele=${modele.id}).Lien`
+    ? grp ? `${TABLE_DOCS}.lookupOne(Modele=${modele.id}, Cle=${exprGroupe(grp)}).Lien`
+      : `${TABLE_DOCS}.lookupOne(Modele=${modele.id}).Lien`
     : col ? `${TABLE_DOCS}.lookupOne(Modele=${modele.id}, Cle=${exprCle(col)}).Lien` : "";
   $("formule-archive").textContent = formule;
   $("bloc-formule").hidden = !formule;
@@ -2161,7 +2235,11 @@ function cleDe(rec, col) {
 function planArchive(recs) {
   if (!mep.archive) return null;
   if (!modele) throw new Error("Aucun modèle ouvert.");
-  if (estRapport()) return [{ cle: CLE_RAPPORT, ligne: null, nb: recs.length }];
+  if (estRapport()) {
+    const grp = colGroupe();
+    return grp ? grouper(recs, grp).map((x) => ({ cle: x.cle, ligne: null, nb: x.recs.length }))
+      : [{ cle: CLE_RAPPORT, ligne: null, nb: recs.length }];
+  }
   const col = colCle();
   if (!col) throw Object.assign(new Error("Archivage : choisissez la colonne clé unique (Mise en page › Archivage dans Grist)."), { archive: true });
   const compte = new Map();
@@ -2225,7 +2303,8 @@ function finir(msg) { statut(msg); setTimeout(() => statut(""), 6000); }
 // ── Téléchargement ──
 $("btn-pdf").addEventListener("click", async () => {
   if (!enregistrements.length) return;
-  const recs = estRapport() ? enregistrements : [enregistrements[index]];
+  const recs = recsCourants();
+  if (!recs.length) return;
   try {
     const plan = planArchive(recs);
     statut("Génération du PDF…");
@@ -2250,7 +2329,9 @@ $("btn-lot-un").addEventListener("click", async () => {
 });
 
 $("btn-lot-zip").addEventListener("click", async () => {
-  const n = enregistrements.length;
+  // Un document par fiche, ou un rapport par groupe
+  const lots = parGroupe() ? groupes.map((x) => x.recs) : enregistrements.map((r) => [r]);
+  const n = lots.length;
   if (!n) return;
   if (n > 200 && !confirm(`${n} fichiers à générer. Cela peut prendre plusieurs minutes. Continuer ?`)) return;
   try {
@@ -2262,8 +2343,8 @@ $("btn-lot-zip").addEventListener("click", async () => {
     const fichiers = [];
     for (let i = 0; i < n; i++) {
       statut(`Génération ${i + 1} / ${n}…${depot ? ` · archivé ${depot.avancement}` : ""}`);
-      const blob = await blobDe(await genererPdf([enregistrements[i]]));
-      const nomBase = nomFichierCalcule(enregistrements[i]);
+      const blob = await blobDe(await genererPdf(lots[i]));
+      const nomBase = nomFichierCalcule(lots[i][0]);
       let nom = nomBase;
       const compte = (vus.get(nomBase) || 0) + 1;
       vus.set(nomBase, compte);
@@ -2369,8 +2450,9 @@ grist.onRecords(async (recs) => {
 }, { includeColumns: "normal" });
 
 grist.onRecord((rec) => {
-  if (!pret || !modeLie || estRapport() || !rec) return;
-  const i = enregistrements.findIndex((r) => r.id === rec.id);
+  if (!pret || !modeLie || !rec || (estRapport() && !parGroupe())) return;
+  const i = parGroupe() ? groupes.findIndex((x) => x.recs.some((r) => r.id === rec.id))
+    : enregistrements.findIndex((r) => r.id === rec.id);
   if (i >= 0 && i !== index) { index = i; majNav(); }
 }, { includeColumns: "normal" });
 
