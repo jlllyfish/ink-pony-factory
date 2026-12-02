@@ -363,8 +363,57 @@ function peindreImagesLignes() {
 // ════════════════════════════════════════════════════════════════
 // Métadonnées : tables et colonnes
 // ════════════════════════════════════════════════════════════════
+// fetchTable("_grist_Tables") est soumis aux règles par défaut du document : si elles refusent
+// la lecture aux éditeurs (« Blocked by table read access rules »), on lit les mêmes métadonnées
+// par l'API REST, que Grist filtre au lieu de refuser. Résultat au même format que fetchTable.
+let metaParRest = false;
+const estRefusRegles = (e) => /access rules/i.test(e?.message || "");
+async function getRest(chemin) {
+  for (const renouveler of [false, true]) {
+    if (renouveler) JETONS.complet = null;
+    const { token, baseUrl } = await jeton(true);
+    const sep = chemin.includes("?") ? "&" : "?";
+    const r = await fetch(`${baseUrl}${chemin}${sep}auth=${encodeURIComponent(token)}`);
+    if (refuse(r) && !renouveler) continue;
+    if (!r.ok) throw new Error(`${chemin} : HTTP ${r.status} ${(await r.text().catch(() => "")).slice(0, 120)}`);
+    return r.json();
+  }
+}
+async function lireMetaRest() {
+  const { tables } = await getRest("/tables");
+  const parTable = await Promise.all(tables.map((tb) =>
+    getRest(`/tables/${encodeURIComponent(tb.id)}/columns?hidden=true`).then((x) => x.columns || [])));
+  const t = { id: [], tableId: [], summarySourceTable: [] };
+  const c = { id: [], parentId: [], parentPos: [], colId: [], label: [], type: [], displayCol: [], formula: [] };
+  tables.forEach((tb, i) => {
+    const cols = parTable[i];
+    const ref = tb.fields?.tableRef ?? cols.find((x) => x.fields?.parentId)?.fields.parentId;
+    if (!ref) return;
+    t.id.push(ref); t.tableId.push(tb.id); t.summarySourceTable.push(tb.fields?.summarySourceTable || 0);
+    for (const col of cols) {
+      const f = col.fields || {};
+      if (!f.colRef) continue;
+      c.id.push(f.colRef); c.parentId.push(f.parentId ?? ref); c.parentPos.push(f.parentPos ?? 0);
+      c.colId.push(col.id); c.label.push(f.label || ""); c.type.push(f.type || "Any");
+      c.displayCol.push(f.displayCol || 0); c.formula.push(f.formula || "");
+    }
+  });
+  return [t, c];
+}
+async function lireMeta() {
+  if (!metaParRest) {
+    try {
+      return await Promise.all([grist.docApi.fetchTable("_grist_Tables"), grist.docApi.fetchTable("_grist_Tables_column")]);
+    } catch (e) {
+      if (!estRefusRegles(e)) throw e;
+      console.info("[ink] métadonnées lues par l'API REST (règles d'accès)");
+      metaParRest = true;
+    }
+  }
+  return lireMetaRest();
+}
 async function chargerMeta() {
-  const [t, c] = await Promise.all([grist.docApi.fetchTable("_grist_Tables"), grist.docApi.fetchTable("_grist_Tables_column")]);
+  const [t, c] = await lireMeta();
   TABLES = t.id.map((ref, i) => ({ ref, tableId: t.tableId[i], resume: t.summarySourceTable[i] }))
     .filter((x) => !x.resume && !x.tableId.startsWith("GristHidden_") && x.tableId !== TABLE_MODELES && x.tableId !== TABLE_DOCS)
     .sort((a, b) => a.tableId.localeCompare(b.tableId));
@@ -2137,7 +2186,7 @@ function majBlocArchive() {
 
 // Crée Documents_PDF, ou complète ses colonnes manquantes ou mal typées
 async function assurerTableDocs() {
-  const [t, c] = await Promise.all([grist.docApi.fetchTable("_grist_Tables"), grist.docApi.fetchTable("_grist_Tables_column")]);
+  const [t, c] = await lireMeta();
   const ref = t.id.find((_, i) => t.tableId[i] === TABLE_DOCS);
   const parCol = new Map();
   if (ref) c.id.forEach((_, i) => { if (c.parentId[i] === ref) parCol.set(c.colId[i], typeBase(c.type[i])); });
