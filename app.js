@@ -203,14 +203,16 @@ function urlPJ(id) {
   return CACHE_PJ.get(id);
 }
 async function chargerGalerie() {
-  GALERIE = [];
+  const ids = new Set();
+  MODELES.forEach((m) => listeIds(m[COLS_MODELE.images]).forEach((id) => ids.add(id)));
+  // Les noms de fichiers sont un plus : si les règles d'accès bloquent _grist_Attachments
+  // (règle par défaut refusant la lecture), la galerie reste utilisable sans eux.
+  let noms = new Map();
   try {
     const a = await grist.docApi.fetchTable("_grist_Attachments");
-    const noms = new Map(a.id.map((id, i) => [id, a.fileName[i]]));
-    const ids = new Set();
-    MODELES.forEach((m) => listeIds(m[COLS_MODELE.images]).forEach((id) => ids.add(id)));
-    GALERIE = [...ids].map((id) => ({ id, nom: noms.get(id) || `Image ${id}` }));
-  } catch (e) { console.warn("Galerie indisponible :", e); }
+    noms = new Map(a.id.map((id, i) => [id, a.fileName[i]]));
+  } catch (e) { console.info("[ink] noms des images indisponibles :", e.message); }
+  GALERIE = [...ids].map((id) => ({ id, nom: noms.get(id) || `Image ${id}` }));
 }
 
 // ════════════════════════════════════════════════════════════════
