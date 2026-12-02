@@ -2462,7 +2462,7 @@ async function init() {
     let etat = await chargerMeta();
     if (!etat.table || etat.manquantes.length || etat.mauvais.length) {
       const quoi = !etat.table
-        ? `La table ${TABLE_MODELES} n'existe pas dans ce document.`
+        ? `La table ${TABLE_MODELES} est introuvable : elle n'existe pas, ou les règles d'accès vous la masquent.`
         : [etat.manquantes.length ? `colonnes manquantes : ${etat.manquantes.join(", ")}` : "",
            etat.mauvais.length ? `colonnes au mauvais type : ${etat.mauvais.join(", ")}` : ""]
           .filter(Boolean).join(" ; ");
@@ -2479,10 +2479,16 @@ async function init() {
     }
     await chargerModeles();
   } catch (e) {
+    console.error("[ink] démarrage", e);
     statut("");
-    return alerte(/accès|access|permission/i.test(e.message)
-      ? "Le widget doit avoir l'accès complet au document (panneau de droite, « Accès du widget »)."
-      : e.message);
+    // Deux causes bien distinctes : le niveau d'accès du widget, ou les règles d'accès du document
+    const regles = /blocked by|access rules|règles d'accès/i.test(e.message);
+    return alerte(regles
+      ? `Les règles d'accès du document bloquent ink : donnez au moins la lecture de ${TABLE_MODELES} `
+        + `(et lecture, création, modification de ${TABLE_DOCS} pour l'archivage). Détail : ${e.message}`
+      : /accès|access|permission/i.test(e.message)
+        ? `Le widget doit avoir l'accès complet au document (panneau de droite, « Accès du widget »). Détail : ${e.message}`
+        : e.message);
   }
   tableLiee = await Promise.race([grist.getSelectedTableId(), attendre(2500, null)]);
   try {
