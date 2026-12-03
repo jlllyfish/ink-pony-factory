@@ -75,8 +75,8 @@ const CONTENU_VIDE = { type: "doc", content: [
 const FORMATS_VALEUR = {
   Date: { "": "31/12/2026", long: "31 décembre 2026", moisAn: "décembre 2026", annee: "2026", iso: "2026-12-31" },
   DateTime: { "": "31/12/2026 14:05", long: "31 décembre 2026 à 14:05", dateSeule: "31/12/2026", heure: "14:05" },
-  Numeric: { "": "1 234,5", entier: "1 235", deux: "1 234,50", euro: "1 234,50 €", pourcent: "12,3 %" },
-  Int: { "": "1 234", deux: "1 234,00", euro: "1 234,00 €", pourcent: "12 %" },
+  Numeric: { "": "Comme dans Grist", entier: "1 235", deux: "1 234,50", euro: "1 234,50 €", pourcent: "12,3 %" },
+  Int: { "": "Comme dans Grist", deux: "1 234,00", euro: "1 234,00 €", pourcent: "12 %" },
   Text: { "": "Tel quel", majuscules: "MAJUSCULES", minuscules: "minuscules", capitale: "Première Lettre" },
   Choice: { "": "Tel quel", majuscules: "MAJUSCULES", minuscules: "minuscules", capitale: "Première Lettre" },
   Ref: { "": "Tel quel", majuscules: "MAJUSCULES", minuscules: "minuscules", capitale: "Première Lettre" },
@@ -386,7 +386,7 @@ async function lireMetaRest() {
   const parTable = await Promise.all(tables.map((tb) =>
     getRest(`/tables/${encodeURIComponent(tb.id)}/columns?hidden=true`).then((x) => x.columns || [])));
   const t = { id: [], tableId: [], summarySourceTable: [] };
-  const c = { id: [], parentId: [], parentPos: [], colId: [], label: [], type: [], displayCol: [], formula: [] };
+  const c = { id: [], parentId: [], parentPos: [], colId: [], label: [], type: [], displayCol: [], formula: [], widgetOptions: [] };
   tables.forEach((tb, i) => {
     const cols = parTable[i];
     const ref = tb.fields?.tableRef ?? cols.find((x) => x.fields?.parentId)?.fields.parentId;
@@ -397,7 +397,7 @@ async function lireMetaRest() {
       if (!f.colRef) continue;
       c.id.push(f.colRef); c.parentId.push(f.parentId ?? ref); c.parentPos.push(f.parentPos ?? 0);
       c.colId.push(col.id); c.label.push(f.label || ""); c.type.push(f.type || "Any");
-      c.displayCol.push(f.displayCol || 0); c.formula.push(f.formula || "");
+      c.displayCol.push(f.displayCol || 0); c.formula.push(f.formula || ""); c.widgetOptions.push(f.widgetOptions || "");
     }
   });
   return [t, c];
@@ -414,13 +414,15 @@ async function lireMeta() {
   }
   return lireMetaRest();
 }
+const lireOptions = (w) => { try { const o = typeof w === "string" ? JSON.parse(w || "{}") : w; return o && typeof o === "object" ? o : {}; } catch { return {}; } };
 async function chargerMeta() {
   const [t, c] = await lireMeta();
   TABLES = t.id.map((ref, i) => ({ ref, tableId: t.tableId[i], resume: t.summarySourceTable[i] }))
     .filter((x) => !x.resume && !x.tableId.startsWith("GristHidden_") && x.tableId !== TABLE_MODELES && x.tableId !== TABLE_DOCS)
     .sort((a, b) => a.tableId.localeCompare(b.tableId));
   META_COLS = c.id.map((ref, i) => ({ ref, parent: c.parentId[i], pos: c.parentPos[i], colId: c.colId[i],
-    label: c.label[i] || c.colId[i], type: c.type[i], displayCol: c.displayCol[i], formula: c.formula?.[i] || "" }));
+    label: c.label[i] || c.colId[i], type: c.type[i], displayCol: c.displayCol[i], formula: c.formula?.[i] || "",
+    opts: lireOptions(c.widgetOptions?.[i]) }));
 
   const refModeles = t.id.find((_, i) => t.tableId[i] === TABLE_MODELES);
   if (!refModeles) return { table: false, manquantes: Object.keys(TYPES_MODELE), mauvais: [] };
@@ -523,10 +525,32 @@ function formater(v, col, fmt = "") {
     if (fmt === "deux") return nbsp(v.toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
     if (fmt === "euro") return nbsp(v.toLocaleString("fr-FR", { style: "currency", currency: "EUR" }));
     if (fmt === "pourcent") return nbsp(v.toLocaleString("fr-FR", { maximumFractionDigits: 2 })) + "\u00A0%";
-    return nbsp(v.toLocaleString("fr-FR"));
+    return nombreGrist(v, col.opts);
   }
   if (v instanceof Date) return v.toLocaleDateString("fr-FR");
   return texteSelonFormat(String(v), fmt);
+}
+// Format « Comme dans Grist » : reprend les réglages du panneau de la colonne (décimales min/max,
+// monnaie, pourcentage, scientifique, négatifs entre parenthèses) avec la même logique que Grist
+// (NumberFormat.ts). Seule différence voulue : séparateur de milliers toujours présent.
+// Colonne sans aucun réglage : ancien comportement d'ink (3 décimales au plus).
+const defini = (x) => x !== undefined && x !== null && x !== "" && Number.isFinite(Number(x));
+const borne = (x, min) => Math.min(20, Math.max(min, Math.round(Number(x))));
+function nombreGrist(v, o = {}) {
+  const nf = { useGrouping: true };
+  if (o.numMode === "currency") Object.assign(nf, { style: "currency", currency: o.currency || "EUR" });
+  else if (o.numMode === "percent") nf.style = "percent";
+  else if (o.numMode === "scientific") nf.notation = "scientific";
+  if (defini(o.decimals)) nf.minimumFractionDigits = borne(o.decimals, 0);
+  const tmp = new Intl.NumberFormat("fr-FR", nf).resolvedOptions();
+  const min = tmp.minimumFractionDigits || 0;
+  if (defini(o.maxDecimals)) nf.maximumFractionDigits = borne(o.maxDecimals, min);
+  else if (!o.numMode) nf.maximumFractionDigits = borne(defini(o.decimals) ? 10 : 3, min);
+  let txt;
+  try { txt = new Intl.NumberFormat("fr-FR", nf).format(o.numSign === "parens" ? Math.abs(v) : v); }
+  catch { txt = v.toLocaleString("fr-FR"); }
+  if (o.numSign === "parens" && v < 0) txt = `(${txt})`;
+  return nbsp(txt);
 }
 function formaterBool(b, fmt) {
   if (fmt === "croix") return b ? "X" : "";
